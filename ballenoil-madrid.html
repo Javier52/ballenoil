@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ballenoil Madrid · Precios de carburante</title>
+<style>
+:root{--bg:#f7f8fa;--pn:#fff;--fg:#14213d;--mut:#667085;--bd:#dfe3ea;--ac:#1d4ed8}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1420;--pn:#151d2c;--fg:#e8ecf4;--mut:#93a0b8;--bd:#26324a;--ac:#6b9bff}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:14px/1.4 "Segoe UI",Roboto,system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 14px;background:var(--pn);border-bottom:1px solid var(--bd)}
+h1{font-size:17px;margin:0 8px 0 0;font-weight:700}
+select,button,input{font:inherit;color:var(--fg);background:var(--pn);border:1px solid var(--bd);border-radius:6px;padding:6px 10px}
+button{cursor:pointer}button:hover{border-color:var(--ac)}
+button.on{background:var(--ac);border-color:var(--ac);color:#fff}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.seg{display:inline-flex}.seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0;border-left:0}
+#status{color:var(--mut);margin-left:auto;font-size:13px}
+main{flex:1;display:flex;min-height:0}
+aside{width:350px;display:flex;flex-direction:column;background:var(--pn);border-right:1px solid var(--bd);min-height:0}
+#legend{padding:10px 14px;border-bottom:1px solid var(--bd)}
+#bar{height:10px;border-radius:5px;background:linear-gradient(90deg,hsl(120,70%,42%),hsl(60,75%,45%),hsl(0,75%,48%))}
+#legend div.l{display:flex;justify-content:space-between;color:var(--mut);font-size:12px;margin-top:4px}
+#list{flex:1;overflow:auto;margin:0;padding:0;list-style:none}
+#list li{display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bd);cursor:pointer}
+#list li:hover,#list li:focus-visible{background:var(--bg)}
+.chip{min-width:62px;text-align:center;font-weight:700;color:#fff;border-radius:6px;padding:5px 0;font-variant-numeric:tabular-nums}
+.info{flex:1;min-width:0}.info b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.info span{color:var(--mut);font-size:12px}
+.dist{font-variant-numeric:tabular-nums;color:var(--mut);white-space:nowrap}
+#map{flex:1;min-width:0}
+#msg{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
+#msg .box{background:var(--pn);border-radius:10px;padding:20px;max-width:460px;width:100%}
+#msg h2{margin:0 0 8px;font-size:16px}#msg p{margin:6px 0;color:var(--mut)}
+#msg input[type=text]{width:100%;margin:8px 0}
+@media(max-width:760px){main{flex-direction:column-reverse}aside{width:100%;height:42%;border-right:0;border-top:1px solid var(--bd)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ballenoil · Comunidad de Madrid</h1>
+  <select id="fuel" aria-label="Combustible">
+    <option value="Precio Gasolina 95 E5">Gasolina 95</option>
+    <option value="Precio Gasolina 98 E5">Gasolina 98</option>
+    <option value="Precio Gasoleo A" selected>Diésel</option>
+    <option value="Precio Gasoleo Premium">Diésel premium</option>
+  </select>
+  <div class="seg" role="group" aria-label="Ordenar">
+    <button id="s-price" class="on">Por precio</button><button id="s-dist">Por distancia</button>
+  </div>
+  <button id="loc">Mi ubicación</button>
+  <button id="key">Clave de Google Maps</button>
+  <span id="status">Cargando…</span>
+</header>
+<main>
+  <aside>
+    <div id="legend"><div id="bar"></div><div class="l"><span id="lmin">más barata</span><span id="lmax">más cara</span></div></div>
+    <ul id="list"></ul>
+  </aside>
+  <div id="map"></div>
+</main>
+<div id="msg"><div class="box" id="box"></div></div>
+
+<script>
+const API = "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/28";
+const RINGS = [2, 5, 10, 20];
+const $ = id => document.getElementById(id);
+let map, stations = [], markers = [], rings = [], ringLabels = [], userMarker, info;
+let user = { lat: 40.4168, lng: -3.7038 };
+let sortBy = "price";
+
+const num = s => { const n = parseFloat(String(s || "").replace(",", ".")); return isNaN(n) ? null : n; };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const color = t => `hsl(${Math.round(120 * (1 - t))},72%,${t > .35 && t < .65 ? 42 : 40}%)`;
+function km(a, b) {
+  const R = 6371, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/* ---------- Mensajes ---------- */
+function showBox(html) { $("box").innerHTML = html; $("msg").style.display = "flex"; }
+function hideBox() { $("msg").style.display = "none"; }
+
+/* ---------- Google Maps ---------- */
+function askKey(err) {
+  showBox(`<h2>Clave de Google Maps</h2>
+    <p>${err ? esc(err) : "Pega tu clave de API con “Maps JavaScript API” activada."}</p>
+    <input type="text" id="k" placeholder="AIza…" value="${esc(localStorage.getItem("gmkey") || "")}">
+    <button id="ok" class="on">Guardar y cargar mapa</button>`);
+  $("ok").onclick = () => { const k = $("k").value.trim(); if (k) { localStorage.setItem("gmkey", k); location.reload(); } };
+}
+window.gm_authFailure = () => askKey("Google rechazó la clave. Revisa que Maps JavaScript API esté activada y que la clave admita este sitio.");
+function loadMaps() {
+  const k = localStorage.getItem("gmkey");
+  if (!k) return askKey();
+  const s = document.createElement("script");
+  s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(k)}&callback=initMap&loading=async`;
+  s.onerror = () => askKey("No se pudo cargar Google Maps.");
+  document.head.appendChild(s);
+}
+window.initMap = function () {
+  map = new google.maps.Map($("map"), { center: user, zoom: 11, streetViewControl: false, mapTypeControl: false });
+  info = new google.maps.InfoWindow();
+  userMarker = new google.maps.Marker({
+    map, position: user, draggable: true, title: "Tu posición", zIndex: 999,
+    icon: { path: google.maps.SymbolPath.CIRCLE, scale: 9, fillColor: "#1d4ed8", fillOpacity: 1, strokeColor: "#fff", strokeWeight: 3 }
+  });
+  const move = p => { user = { lat: p.lat(), lng: p.lng() }; userMarker.setPosition(user); drawRings(); render(); };
+  userMarker.addListener("dragend", e => move(e.latLng));
+  map.addListener("click", e => move(e.latLng));
+  drawRings();
+  map.fitBounds(rings[2].getBounds());
+  if (stations.length) render();
+};
+
+function drawRings() {
+  rings.forEach(c => c.setMap(null)); ringLabels.forEach(m => m.setMap(null));
+  rings = []; ringLabels = [];
+  RINGS.forEach(r => {
+    rings.push(new google.maps.Circle({
+      map, center: user, radius: r * 1000, clickable: false,
+      strokeColor: "#1d4ed8", strokeOpacity: .55, strokeWeight: 1.5, fillColor: "#1d4ed8", fillOpacity: .025
+    }));
+    ringLabels.push(new google.maps.Marker({
+      map, clickable: false, position: { lat: user.lat + r / 111.32, lng: user.lng },
+      icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 },
+      label: { text: r + " km", color: "#1d4ed8", fontSize: "12px", fontWeight: "700" }
+    }));
+  });
+}
+
+/* ---------- Datos ---------- */
+async function getJson(url) {
+  const r = await fetch(url); if (!r.ok) throw new Error(r.status); return r.json();
+}
+async function loadData() {
+  $("status").textContent = "Descargando precios…";
+  let data;
+  try { data = await getJson(API); }
+  catch (e1) {
+    try { data = await getJson("https://api.allorigins.win/raw?url=" + encodeURIComponent(API)); }
+    catch (e2) {
+      $("status").textContent = "Sin datos";
+      showBox(`<h2>No se pudieron descargar los precios</h2>
+        <p>El navegador bloqueó la petición al Ministerio (CORS). Descarga el JSON y cárgalo aquí:</p>
+        <p><a href="${API}" target="_blank" rel="noopener">Abrir datos del Ministerio</a> → guarda el archivo.</p>
+        <input type="file" id="f" accept=".json,application/json">`);
+      $("f").onchange = async e => { try { setData(JSON.parse(await e.target.files[0].text())); hideBox(); } catch { alert("Archivo no válido"); } };
+      return;
+    }
+  }
+  setData(data);
+}
+function setData(d) {
+  stations = (d.ListaEESSPrecio || [])
+    .filter(s => /ballenoil/i.test(s["Rótulo"] || ""))
+    .map(s => ({
+      raw: s, lat: num(s["Latitud"]), lng: num(s["Longitud (WGS84)"]),
+      addr: s["Dirección"], town: s["Municipio"], cp: s["C.P."], hours: s["Horario"]
+    })).filter(s => s.lat && s.lng);
+  $("status").textContent = `${stations.length} estaciones · ${d.Fecha || ""}`;
+  if (map) render();
+}
+
+/* ---------- Render ---------- */
+function render() {
+  const f = $("fuel").value;
+  markers.forEach(m => m.setMap(null)); markers = [];
+  const rows = stations.map(s => ({ ...s, price: num(s.raw[f]), d: km(user, s) })).filter(s => s.price !== null);
+  if (!rows.length) { $("list").innerHTML = "<li>Ninguna estación tiene este combustible.</li>"; return; }
+  const min = Math.min(...rows.map(r => r.price)), max = Math.max(...rows.map(r => r.price));
+  $("lmin").textContent = `${min.toFixed(3)} € · más barata`; $("lmax").textContent = `más cara · ${max.toFixed(3)} €`;
+  rows.forEach(r => { r.col = color(max === min ? 0 : (r.price - min) / (max - min)); });
+
+  rows.forEach(r => {
+    r.marker = new google.maps.Marker({
+      map, position: { lat: r.lat, lng: r.lng }, title: `${r.addr} · ${r.price.toFixed(3)} €`,
+      icon: { path: google.maps.SymbolPath.CIRCLE, scale: 17, fillColor: r.col, fillOpacity: 1, strokeColor: "#fff", strokeWeight: 2 },
+      label: { text: r.price.toFixed(2), color: "#fff", fontSize: "11px", fontWeight: "700" }
+    });
+    r.marker.addListener("click", () => open(r));
+    markers.push(r.marker);
+  });
+
+  rows.sort((a, b) => sortBy === "price" ? a.price - b.price || a.d - b.d : a.d - b.d);
+  const ul = $("list"); ul.innerHTML = "";
+  rows.forEach(r => {
+    const li = document.createElement("li"); li.tabIndex = 0;
+    li.innerHTML = `<div class="chip" style="background:${r.col}">${r.price.toFixed(3)}</div>
+      <div class="info"><b>${esc(r.addr)}</b><span>${esc(r.town)} · ${esc(r.cp)}</span></div>
+      <div class="dist">${r.d.toFixed(1)} km</div>`;
+    const go = () => { map.panTo(r.marker.getPosition()); map.setZoom(14); open(r); };
+    li.onclick = go; li.onkeydown = e => { if (e.key === "Enter") go(); };
+    ul.appendChild(li);
+  });
+}
+function open(r) {
+  const fuels = [["Gasolina 95", "Precio Gasolina 95 E5"], ["Gasolina 98", "Precio Gasolina 98 E5"], ["Diésel", "Precio Gasoleo A"], ["Diésel premium", "Precio Gasoleo Premium"]]
+    .map(([n, k]) => { const p = num(r.raw[k]); return p ? `<tr><td>${n}</td><td style="text-align:right"><b>${p.toFixed(3)} €</b></td></tr>` : ""; }).join("");
+  info.setContent(`<div style="color:#14213d;font:13px system-ui;min-width:210px">
+    <b>${esc(r.addr)}</b><br>${esc(r.town)} · ${esc(r.cp)}<br><span style="color:#667085">${esc(r.hours)}</span>
+    <table style="width:100%;margin:8px 0">${fuels}</table>
+    ${r.d.toFixed(1)} km en línea recta ·
+    <a target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&origin=${user.lat},${user.lng}&destination=${r.lat},${r.lng}">Cómo llegar</a></div>`);
+  info.open(map, r.marker);
+}
+
+/* ---------- Eventos ---------- */
+$("fuel").onchange = render;
+$("s-price").onclick = () => { sortBy = "price"; $("s-price").classList.add("on"); $("s-dist").classList.remove("on"); render(); };
+$("s-dist").onclick = () => { sortBy = "dist"; $("s-dist").classList.add("on"); $("s-price").classList.remove("on"); render(); };
+$("key").onclick = () => askKey();
+$("loc").onclick = () => {
+  if (!navigator.geolocation) return alert("Tu navegador no admite geolocalización. Haz clic en el mapa para fijar tu posición.");
+  navigator.geolocation.getCurrentPosition(p => {
+    user = { lat: p.coords.latitude, lng: p.coords.longitude };
+    userMarker.setPosition(user); drawRings(); map.fitBounds(rings[2].getBounds()); render();
+  }, () => alert("No se pudo obtener tu ubicación. Haz clic en el mapa para fijarla a mano."), { enableHighAccuracy: true, timeout: 10000 });
+};
+
+loadMaps();
+loadData();
+</script>
+</body>
+</html>
